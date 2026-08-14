@@ -8,7 +8,6 @@ from pydantic import BaseModel, Field
 from sentence_transformers import CrossEncoder
 import uvicorn
 from collections import OrderedDict
-import torch
 
 
 MODEL_NAME = os.getenv("RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2")
@@ -31,7 +30,7 @@ app = FastAPI(title="Reranker Service", version="1.0")
 model_cache: OrderedDict[str, CrossEncoder] = OrderedDict()
 
 def load_cross_encoder(model_name: str) -> CrossEncoder:
-    return CrossEncoder(model_name, device=DEVICE, activation_fn=torch.nn.Sigmoid())
+    return CrossEncoder(model_name, device=DEVICE)
 
 # preload default model
 model_cache[MODEL_NAME] = load_cross_encoder(MODEL_NAME)
@@ -150,18 +149,34 @@ async def rerank(req: RerankRequest, authorization: Optional[str] = Header(None)
     pairs = req.pairs()
     log.info(f"{sessionStr} Passing Pairs: {pairs}.")
     async with sem:
-        scores = await asyncio.to_thread(current_model.predict, pairs)
+        raw_scores = await asyncio.to_thread(current_model.predict, pairs)
 
-    log.info(sessionStr + " reranking results: [" + ",".join(map(str,scores)) + "]")
-    order = sorted(range(len(scores)), key=lambda i: float(scores[i]), reverse=True)[:top_n]
+    # Convert raw scores to standard floats
+    raw_scores = [float(score) for score in raw_scores]
+    log.info(f"{sessionStr} raw scores: {raw_scores}")
+
+    # Min-Max Normalization to scale scores between 0.0 and 1.0 relative to this batch
+    if len(raw_scores) > 1:
+        min_score = min(raw_scores)
+        max_score = max(raw_scores)
+        score_range = max_score - min_score
+        if score_range > 1e-9:
+            normalized_scores = [(s - min_score) / score_range for s in raw_scores]
+        else:
+            normalized_scores = [1.0 for _ in raw_scores]
+    else:
+        normalized_scores = [1.0] if raw_scores else []
+
+    log.info(sessionStr + " reranking results: [" + ",".join(map(str,raw_scores)) + "]")
+    order = sorted(range(len(raw_scores)), key=lambda i: float(raw_scores[i]), reverse=True)[:top_n]
 
     results = []
     result_logs = []
     for rank,idx in enumerate(order, start=1):
-        result_logs.append("index: " + str(idx) + ", score: " + str(scores[idx]))
+        result_logs.append(f"index: {idx}, raw_score: {raw_scores[idx]:.4f}, normalized: {normalized_scores[idx]:.4f}")
         results.append(RerankResult(
             index=idx,
-            relevance_score=float(scores[idx]),
+            relevance_score=normalized_scores[idx],
             document=req.documents[idx] if req.return_documents else None
         ))
     log.info(sessionStr + " returning " + "\n".join(result_logs))
