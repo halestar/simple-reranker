@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from sentence_transformers import CrossEncoder
 import uvicorn
 from collections import OrderedDict
+import torch
 
 
 MODEL_NAME = os.getenv("RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2")
@@ -30,7 +31,7 @@ app = FastAPI(title="Reranker Service", version="1.0")
 model_cache: OrderedDict[str, CrossEncoder] = OrderedDict()
 
 def load_cross_encoder(model_name: str) -> CrossEncoder:
-    return CrossEncoder(model_name, device=DEVICE)
+    return CrossEncoder(model_name, device=DEVICE, activation_fn=torch.nn.Sigmoid())
 
 # preload default model
 model_cache[MODEL_NAME] = load_cross_encoder(MODEL_NAME)
@@ -153,16 +154,17 @@ async def rerank(req: RerankRequest, authorization: Optional[str] = Header(None)
 
     log.info(sessionStr + " reranking results: [" + ",".join(map(str,scores)) + "]")
     order = sorted(range(len(scores)), key=lambda i: float(scores[i]), reverse=True)[:top_n]
-    log.info(sessionStr + " reranking sorted and sliced: [" + ",".join([(str(idx) + ": " + str(rank)) for rank,idx in enumerate(order, start=1)]) + "]")
 
     results = []
-    for idx in order:
+    result_logs = []
+    for rank,idx in enumerate(order, start=1):
+        result_logs.append("index: " + str(idx) + ", score: " + str(scores[idx]))
         results.append(RerankResult(
             index=idx,
             relevance_score=float(scores[idx]),
             document=req.documents[idx] if req.return_documents else None
         ))
-
+    log.info(sessionStr + " returning " + "\n".join(result_logs))
     return RerankResponse(results=results, id=str(session_id))
 
 if __name__ == "__main__":
