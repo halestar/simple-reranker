@@ -1,0 +1,19 @@
+services:
+    reranker:
+        build:
+            context: .
+            dockerfile: Dockerfile
+            args:
+                ARCHITECTURE: ${RERANK_ARCHITECTURE:-cpu}
+        ports:
+            - "8080:8080"
+        container_name: reranker
+        restart: unless-stopped
+        environment:
+            - RERANK_PORT
+            - RERANK_MODEL
+            - MAX_DOCUMENTS
+            - MAX_CONCURRENT
+            - MAX_MODELS_IN_MEMORY
+            - RERANK_API_KEY
+            - RERANK_ARCHITECTURE
